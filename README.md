@@ -58,6 +58,25 @@ language=en
 3. Once created, click on your app to get the test token
 4. Copy the token to `client_secret` in your config file
 
+### Upload to Cloudflare (optional)
+
+If the feed is served by a Cloudflare Worker instead of a local web server, add
+this section. The feed is then uploaded to a Workers KV namespace, with
+`filename` as the key, every time it has changed. If an upload fails, the
+script exits with an error and tries again on the next run.
+
+```ini
+[cloudflare]
+account_id=<account ID>
+namespace_id=<KV namespace ID>
+api_token=<API token with the permission Workers KV Storage: Edit>
+```
+
+The file now holds two secrets, so make it readable only for you:
+`chmod 600 raindrop2rss.cfg`. The Worker in
+[static-sites](https://github.com/reuteras/static-sites) (`rwx.pw`) is an
+example. The files from `--install` are not uploaded.
+
 ## Usage
 
 ### First-time Setup
