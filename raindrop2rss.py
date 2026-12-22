@@ -3,6 +3,7 @@
 
 import argparse
 import configparser
+import hashlib
 import re
 import shutil
 import sqlite3
@@ -10,7 +11,8 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, NoReturn
+from typing import Any, NoReturn
+from urllib.parse import quote
 
 import requests
 from feedgen.entry import FeedEntry
@@ -346,6 +348,12 @@ def set_variables(config, input_args):
     input_args.generate_rss = False
     input_args.db_path = config.get("feed", "db_path")
     input_args.language = config.get("feed", "language")
+    input_args.cloudflare = None
+    if config.has_section("cloudflare"):
+        input_args.cloudflare = {
+            option: config.get("cloudflare", option)
+            for option in ("account_id", "namespace_id", "api_token")
+        }
     return input_args
 
 
@@ -376,8 +384,60 @@ def generate_rss_feed(con, arguments) -> str:
     return feed_str
 
 
-def run_raindrop2rss(args) -> Literal[True]:
-    """Run raindrop2rss."""
+def upload_feed(con, arguments) -> bool:
+    """Upload the feed file to Cloudflare Workers KV if it has changed.
+
+    Does nothing without a [cloudflare] section in the configuration. The
+    checksum of the last upload is stored in the database, so a failed upload
+    is tried again on the next run. Returns False if the upload failed.
+    """
+    if not arguments.cloudflare:
+        return True
+    feed: bytes = Path(
+        arguments.web_root + arguments.web_path + arguments.filename
+    ).read_bytes()
+    # The target is part of the checksum: a new namespace gets the feed too.
+    url = (
+        f"https://api.cloudflare.com/client/v4/accounts/{arguments.cloudflare['account_id']}"
+        f"/storage/kv/namespaces/{arguments.cloudflare['namespace_id']}"
+        f"/values/{quote(arguments.filename, safe='')}"
+    )
+    checksum = hashlib.sha256(url.encode() + b"\0" + feed).hexdigest()
+    with con:
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS uploads(filename VARCHAR PRIMARY KEY, checksum VARCHAR)"
+        )
+    row = con.execute(
+        "SELECT checksum FROM uploads WHERE filename=?", (arguments.filename,)
+    ).fetchone()
+    if row and row[0] == checksum:
+        return True
+
+    try:
+        response = requests.put(
+            url,
+            data=feed,
+            headers={
+                "Authorization": f"Bearer {arguments.cloudflare['api_token']}",
+                "Content-Type": "application/octet-stream",
+            },
+            timeout=30,
+        )
+        response.raise_for_status()
+    except RequestException as e:
+        status = e.response.status_code if e.response is not None else type(e).__name__
+        print(f"Upload to Cloudflare failed ({status}), trying again on the next run.")
+        return False
+    with con:
+        con.execute(
+            "INSERT OR REPLACE INTO uploads(filename, checksum) VALUES(?, ?)",
+            (arguments.filename, checksum),
+        )
+    return True
+
+
+def run_raindrop2rss(args) -> bool:
+    """Run raindrop2rss. Returns False if the feed could not be uploaded."""
     # Init database
     db: sqlite3.Connection = init_db(arguments=args)
 
@@ -403,10 +463,12 @@ def run_raindrop2rss(args) -> Literal[True]:
             data=feed, encoding="utf-8"
         )
 
+    uploaded = upload_feed(con=db, arguments=args)
+
     # Close database
     db.close()
 
-    return True
+    return uploaded
 
 
 def main() -> NoReturn:
@@ -448,8 +510,7 @@ def main() -> NoReturn:
     if args.install:
         install(arguments=args)
 
-    run_raindrop2rss(args=args)
-    sys.exit(0)
+    sys.exit(0 if run_raindrop2rss(args=args) else 1)
 
 
 if __name__ == "__main__":
