@@ -1,5 +1,7 @@
 # raindrop2rss
 
+<img src="assets/logo.png" alt="raindrop2rss icon" width="96">
+
 A tool to get links from [raindrop.io](https://raindrop.io) and create a RSS feed with the links and titles. My use case is to share links to colleagues and friends.
 
 ## Installation

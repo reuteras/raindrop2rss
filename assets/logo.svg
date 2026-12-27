@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>raindrop2rss</title>
+  <rect width="512" height="512" fill="#1c4f8f"/>
+  <path d="M256 56 C320 144 400 216 400 312 A144 144 0 0 1 112 312 C112 216 192 144 256 56 Z" fill="#ffffff"/>
+  <circle cx="204" cy="372" r="24" fill="#f5871f"/>
+  <path d="M196 296 A84 84 0 0 1 280 380 M196 232 A148 148 0 0 1 344 380" fill="none" stroke="#f5871f" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
