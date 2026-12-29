@@ -114,7 +114,7 @@ saved but exits with an error, so that cron jobs and monitoring can notice it.
 - `-o, --stdout` - Output the RSS feed to stdout (useful for testing)
 - `-i, --install` - Install CSS, JavaScript, and SVG resources
 - `-a, --all` - Download all raindrops from all collections (not just unsorted)
-- `-v, --verbose` - Verbose output
+- `-v, --verbose` - Print progress to stderr
 - `-h, --help` - Show help message
 
 ### Examples

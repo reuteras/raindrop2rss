@@ -5,6 +5,7 @@ import argparse
 import configparser
 import hashlib
 import html
+import logging
 import os
 import re
 import shutil
@@ -103,6 +104,9 @@ def init_db(arguments) -> sqlite3.Connection:
         print(f"Can't connect to or update database {arguments.db_path}: {e}")
         sys.exit(1)
     return con
+
+
+logger = logging.getLogger("raindrop2rss")
 
 
 @dataclass
@@ -228,7 +232,8 @@ def _process_raindrop_item(con, api, item, arguments, done_id: int) -> None:
         note=notetext,
         cover=item.cover,
     )
-    add_article_to_db(con=con, article=article)
+    if add_article_to_db(con=con, article=article):
+        logger.info("Saved %s", url_str)
     # Add the tag "rss" only when processing unsorted items (not when using --all)
     if arguments.raindrop_handled_collection and not arguments.all:
         # The API replaces the whole list of tags, so send the existing ones too
@@ -254,6 +259,7 @@ def check_for_new_articles(con, arguments) -> bool:
             else:
                 items = Raindrop.search(api=api, collection=CollectionRef.Unsorted)  # type: ignore
 
+            logger.info("Fetched %d bookmarks", len(items))
             for item in items:
                 _process_raindrop_item(
                     con=con, api=api, item=item, arguments=arguments, done_id=done_id
@@ -454,6 +460,7 @@ def upload_feed(con, arguments) -> bool:
             "INSERT OR REPLACE INTO uploads(filename, checksum) VALUES(?, ?)",
             (arguments.filename, checksum),
         )
+    logger.info("Uploaded %s to Cloudflare", arguments.filename)
     return True
 
 
@@ -494,6 +501,9 @@ def run_raindrop2rss(args) -> bool:
             print("First run the command with the --install flag.")
             sys.exit(1)
         write_feed(feed_file, feed_bytes)
+        logger.info("Wrote %s", feed_file)
+    else:
+        logger.info("No changes to %s", feed_file)
 
     uploaded = upload_feed(con=db, arguments=args)
 
@@ -511,7 +521,9 @@ def main() -> NoReturn:
         epilog="""Program made by peter@reuteras.net.
             If you find a bug please let me know.""",
     )
-    parser.add_argument("-v", "--verbose", action="store_true", help="Verbose output")
+    parser.add_argument(
+        "-v", "--verbose", action="store_true", help="Print progress to stderr"
+    )
     parser.add_argument(
         "-o", "--stdout", action="store_true", help="Dump rss to stdout"
     )
@@ -533,6 +545,10 @@ def main() -> NoReturn:
     configuration: configparser.RawConfigParser = read_configuration(
         config_file="raindrop2rss.cfg"
     )
+
+    logging.basicConfig(format="%(message)s")
+    if input_args.verbose:
+        logger.setLevel(logging.INFO)
 
     # Set configuration variables
     args: argparse.Namespace = set_variables(

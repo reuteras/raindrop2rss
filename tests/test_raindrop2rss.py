@@ -302,3 +302,20 @@ def test_first_database_version_is_migrated(args):
     con = raindrop2rss.init_db(args)
     assert add(con, cover=COVER)
     con.close()
+
+
+def test_verbose_messages(args, raindrop, caplog):
+    """Progress is logged, and only as info."""
+    caplog.set_level("INFO", logger="raindrop2rss")
+    raindrop.items = [make_item(1)]
+    feed_file = f"{args.web_root}/feeds/it.xml"
+    raindrop2rss.run_raindrop2rss(args)
+    assert caplog.messages == [
+        "Fetched 1 bookmarks",
+        "Saved https://example.com/1",
+        f"Wrote {feed_file}",
+    ]
+    caplog.clear()
+    raindrop2rss.run_raindrop2rss(args)
+    assert caplog.messages == ["Fetched 0 bookmarks", f"No changes to {feed_file}"]
+    assert {record.levelname for record in caplog.records} == {"INFO"}
