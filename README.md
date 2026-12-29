@@ -157,6 +157,12 @@ The RSS feed includes a JavaScript-based renderer that makes it human-readable w
 
 When you view the feed in a browser, the JavaScript transforms the XML into a styled HTML page. RSS readers ignore this and parse the feed normally.
 
+## Tests
+
+```bash
+uv run pytest
+```
+
 ## Thanks to
 
 - [raindrop.io](https://raindrop.io) - the site I use to store links to share

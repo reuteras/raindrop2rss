@@ -13,8 +13,13 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pylint>=4.0.6",
+    "pytest>=9.2.0",
     "ruff>=0.16.2",
 ]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
 
 [tool.ruff]
 target-version = "py311"
