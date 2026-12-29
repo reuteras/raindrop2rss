@@ -673,7 +673,7 @@ wheels = [
 [[package]]
 name = "raindrop-io-py"
 version = "0.4.7"
-source = { git = "https://github.com/reuteras/raindrop-io-py.git#2eb6d97f489fefd60f20c60a0ea64de5ebd224c2" }
+source = { git = "https://github.com/reuteras/raindrop-io-py.git#6ed68928d54252cf2f2d184dfdfbc769e3ff8a32" }
 dependencies = [
     { name = "pydantic" },
     { name = "python-dotenv" },
