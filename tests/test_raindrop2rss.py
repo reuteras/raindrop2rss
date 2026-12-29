@@ -1,6 +1,7 @@
 """Tests for raindrop2rss. No test uses the network."""
 
 import argparse
+import configparser
 import sqlite3
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -41,6 +42,7 @@ def _args(tmp_path):
         raindrop_handled_collection="Done",
         cloudflare=None,
         stdout=False,
+        max_entries=0,
         all=False,
     )
 
@@ -170,6 +172,74 @@ def test_empty_feed_is_stable(args, con):
     assert raindrop2rss.generate_rss_feed(con, args) == raindrop2rss.generate_rss_feed(
         con, args
     )
+
+
+def test_max_entries_keeps_the_newest(args, con):
+    """Only the newest articles are in the feed, newest first."""
+    for day in (2, 3, 1):
+        add(con, link=f"https://example.com/{day}", date=CREATED.replace(day=day))
+
+    def links():
+        feed = raindrop2rss.generate_rss_feed(con, args)
+        return [entry.findtext(f"{ATOM}id")[-1] for entry in entries(feed)]
+
+    assert links() == ["3", "2", "1"]
+    args.max_entries = 2
+    assert links() == ["3", "2"]
+
+
+def read_max_entries(value):
+    """Read max_entries from the default configuration with another value."""
+    config = configparser.RawConfigParser()
+    config.read("default-raindrop2rss.cfg")
+    config.remove_option("feed", "max_entries")
+    if value is not None:
+        config.set("feed", "max_entries", value)
+    args = argparse.Namespace(config="raindrop2rss.cfg")
+    return raindrop2rss.set_variables(config, args).max_entries
+
+
+def test_max_entries_setting():
+    """The setting is optional, for configurations from before it existed."""
+    assert read_max_entries(None) == 0
+    assert read_max_entries("50") == int("50")
+
+
+@pytest.mark.parametrize("value", ["-1", "many", ""])
+def test_bad_max_entries_setting(value):
+    """A value that makes no sense stops the run."""
+    with pytest.raises(SystemExit):
+        read_max_entries(value)
+
+
+def test_dry_run_changes_nothing(args, con, raindrop, capsys, monkeypatch):
+    """The preview has old and new articles, but nothing is stored or moved."""
+    add(con)
+    raindrop.items = [make_item(2)]
+    args.cloudflare = {"account_id": "a", "namespace_id": "n", "api_token": "t"}
+
+    def fail(**_):
+        raise AssertionError("must not be called")
+
+    monkeypatch.setattr(raindrop2rss.Collection, "get_or_create", fail)
+    monkeypatch.setattr(raindrop2rss.requests, "put", fail)
+    database = raindrop2rss.Path(args.db_path)
+    before = database.read_bytes()
+
+    assert raindrop2rss.preview_feed(args)
+
+    ids = [e.findtext(f"{ATOM}id") for e in entries(capsys.readouterr().out)]
+    assert sorted(ids) == ["https://example.com/1", "https://example.com/2"]
+    assert not raindrop.updates
+    assert database.read_bytes() == before
+    assert not (raindrop2rss.Path(args.web_root) / "feeds/it.xml").exists()
+
+
+def test_dry_run_does_not_create_a_database(args, raindrop, tmp_path):
+    """A preview before the first run leaves no files behind."""
+    raindrop.items = [make_item(1)]
+    assert raindrop2rss.preview_feed(args)
+    assert [path.name for path in tmp_path.iterdir()] == ["feeds"]
 
 
 def test_old_database_is_migrated(args, con):

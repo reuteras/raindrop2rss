@@ -51,6 +51,7 @@ contact_title=Your Feed Title
 feed_description=Your feed description
 db_path=articles.db
 language=en
+max_entries=100
 ```
 
 ### Getting a Raindrop.io API Token
@@ -59,6 +60,11 @@ language=en
 2. Click "Create new app"
 3. Once created, click on your app to get the test token
 4. Copy the token to `client_secret` in your config file
+
+### Limit the size of the feed (optional)
+
+`max_entries` limits the feed to the newest articles. Leave it out, or set it to
+0, to include all of them. Older articles stay in the database.
 
 ### Upload to Cloudflare (optional)
 
@@ -111,7 +117,8 @@ saved but exits with an error, so that cron jobs and monitoring can notice it.
 
 ### Command-line Options
 
-- `-o, --stdout` - Output the RSS feed to stdout (useful for testing)
+- `-o, --stdout` - Output the RSS feed to stdout during a normal run
+- `-n, --dry-run` - Print the feed without saving, moving, writing or uploading anything
 - `-i, --install` - Install CSS, JavaScript, and SVG resources
 - `-a, --all` - Download all raindrops from all collections (not just unsorted)
 - `-v, --verbose` - Verbose output
@@ -119,10 +126,10 @@ saved but exits with an error, so that cron jobs and monitoring can notice it.
 
 ### Examples
 
-Preview the feed without writing to file:
+Preview the feed without changing anything:
 
 ```bash
-uv run python raindrop2rss.py --stdout
+uv run python raindrop2rss.py --dry-run
 ```
 
 Initial setup or migration - download ALL raindrops from all collections:
