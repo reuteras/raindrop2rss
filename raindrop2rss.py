@@ -289,6 +289,8 @@ def create_rss_feed(con, arguments):
     fg.title(title=arguments.title)
     fg.description(description=feed_description)
     fg.link(href=arguments.url, rel="alternate")
+    if arguments.feed_url:
+        fg.link(href=arguments.feed_url, rel="self", type="application/atom+xml")
     fg.language(language=arguments.language)
 
     # Add entries to the RSS feed (newest first)
@@ -362,6 +364,7 @@ def set_variables(config, input_args):
     input_args.email = config.get("feed", "author_email")
     input_args.title = config.get("feed", "contact_title")
     input_args.url = config.get("feed", "contact_url")
+    input_args.feed_url = config.get("feed", "feed_url", fallback="")
     input_args.feed_description = config.get("feed", "feed_description")
     input_args.client_secret = config.get("raindrop", "client_secret")
     input_args.raindrop_handled_collection = config.get(
