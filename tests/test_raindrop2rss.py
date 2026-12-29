@@ -257,13 +257,14 @@ def test_write_feed_keeps_mode_and_symlink(tmp_path):
     """The feed is replaced without changing its mode or a symlink to it."""
     target = tmp_path / "real.xml"
     target.write_bytes(b"old")
-    target.chmod(0o640)
+    mode = 0o640
+    target.chmod(mode)
     link = tmp_path / "it.xml"
     link.symlink_to(target)
     raindrop2rss.write_feed(link, b"new")
     assert link.is_symlink()
     assert target.read_bytes() == b"new"
-    assert target.stat().st_mode & 0o777 == 0o640  # noqa: PLR2004
+    assert target.stat().st_mode & 0o777 == mode
     assert {path.name for path in tmp_path.iterdir()} == {"real.xml", "it.xml"}
 
 
