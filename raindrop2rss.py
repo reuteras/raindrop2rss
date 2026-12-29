@@ -5,6 +5,7 @@ import argparse
 import configparser
 import hashlib
 import html
+import os
 import re
 import shutil
 import sqlite3
@@ -20,7 +21,6 @@ from feedgen.entry import FeedEntry
 from feedgen.feed import FeedGenerator
 from pydantic import HttpUrl
 from raindropiopy import API, Collection, CollectionRef, Raindrop
-from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import HTTPError, RequestException
 
 import feedgen_atom_patch
@@ -81,32 +81,27 @@ def init_db(arguments) -> sqlite3.Connection:
     """Init SQLite3 database for articles."""
     try:
         con: sqlite3.Connection = sqlite3.connect(database=arguments.db_path)
-        cursor: sqlite3.Cursor = con.cursor()
-    except sqlite3.Error:
-        print("Can't connect to or update database.")
+        with con:
+            con.execute(
+                """CREATE TABLE IF NOT EXISTS articles(
+                    id INTEGER PRIMARY KEY,
+                    date VARCHAR,
+                    article_link VARCHAR UNIQUE,
+                    article_title VARCHAR,
+                    note VARCHAR,
+                    cover VARCHAR,
+                    cover_type VARCHAR,
+                    updated VARCHAR
+                )"""
+            )
+            # Migrate existing databases that don't have the later columns
+            existing = {row[1] for row in con.execute("PRAGMA table_info(articles)")}
+            for column in ("cover", "cover_type", "updated"):
+                if column not in existing:
+                    con.execute(f"ALTER TABLE articles ADD COLUMN {column} VARCHAR")
+    except sqlite3.Error as e:
+        print(f"Can't connect to or update database {arguments.db_path}: {e}")
         sys.exit(1)
-    try:
-        cursor.execute(
-            """CREATE TABLE articles(
-                id INTEGER PRIMARY KEY,
-                date VARCHAR,
-                article_link VARCHAR UNIQUE,
-                article_title VARCHAR,
-                note VARCHAR,
-                cover VARCHAR,
-                cover_type VARCHAR,
-                updated VARCHAR
-            )"""
-        )
-    except sqlite3.OperationalError:
-        pass
-    # Migrate existing databases that don't have the later columns
-    for column in ("cover", "cover_type", "updated"):
-        try:
-            cursor.execute(f"ALTER TABLE articles ADD COLUMN {column} VARCHAR")
-            con.commit()
-        except sqlite3.OperationalError:
-            pass
     return con
 
 
@@ -177,7 +172,7 @@ HTTP_UNAUTHORIZED = 401
 HTTP_SERVER_ERROR = 500
 
 
-def _print_connection_error(e: RequestsConnectionError) -> None:
+def _print_connection_error(e: RequestException) -> None:
     print(
         f"Network error: Unable to connect to Raindrop API. Please check your internet connection. Error: {e}"
     )
@@ -209,11 +204,11 @@ def _get_done_collection_id(arguments) -> int | None:
             return Collection.get_or_create(
                 api=api, title=arguments.raindrop_handled_collection
             ).id
-    except RequestsConnectionError as e:
-        _print_connection_error(e)
-        return None
     except HTTPError as e:
         _print_http_error(e, " while setting up collection")
+        return None
+    except RequestException as e:
+        _print_connection_error(e)
         return None
 
 
@@ -245,11 +240,11 @@ def _process_raindrop_item(con, api, item, arguments, done_id: int) -> None:
         )
 
 
-def check_for_new_articles(con, arguments) -> None:
-    """Check for new articles in Raindrop and add them to the database."""
+def check_for_new_articles(con, arguments) -> bool:
+    """Add new articles in Raindrop to the database. Returns False on API errors."""
     done_id = _get_done_collection_id(arguments)
     if done_id is None:
-        return
+        return False
 
     try:
         with API(token=arguments.client_secret) as api:
@@ -263,10 +258,13 @@ def check_for_new_articles(con, arguments) -> None:
                 _process_raindrop_item(
                     con=con, api=api, item=item, arguments=arguments, done_id=done_id
                 )
-    except RequestsConnectionError as e:
-        _print_connection_error(e)
     except HTTPError as e:
         _print_http_error(e)
+        return False
+    except RequestException as e:
+        _print_connection_error(e)
+        return False
+    return True
 
 
 # Characters that are not allowed in XML 1.0, not even in escaped form
@@ -459,13 +457,26 @@ def upload_feed(con, arguments) -> bool:
     return True
 
 
+def write_feed(feed_file: Path, feed: bytes) -> None:
+    """Replace the feed file in one step, so readers never get a partial feed."""
+    target = feed_file.resolve()  # keep a symlink and replace what it points to
+    temporary = target.with_name(f".{target.name}.tmp")
+    try:
+        temporary.write_bytes(feed)
+        if target.exists():
+            shutil.copymode(target, temporary)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def run_raindrop2rss(args) -> bool:
-    """Run raindrop2rss. Returns False if the feed could not be uploaded."""
+    """Run raindrop2rss. Returns False if fetching or uploading failed."""
     # Init database
     db: sqlite3.Connection = init_db(arguments=args)
 
     # Check for new articles
-    check_for_new_articles(con=db, arguments=args)
+    fetched = check_for_new_articles(con=db, arguments=args)
 
     # Create the RSS feed string
     feed: str = generate_rss_feed(con=db, arguments=args)
@@ -482,14 +493,14 @@ def run_raindrop2rss(args) -> bool:
         if not feed_file.parent.is_dir():
             print("First run the command with the --install flag.")
             sys.exit(1)
-        feed_file.write_bytes(feed_bytes)
+        write_feed(feed_file, feed_bytes)
 
     uploaded = upload_feed(con=db, arguments=args)
 
     # Close database
     db.close()
 
-    return uploaded
+    return fetched and uploaded
 
 
 def main() -> NoReturn:

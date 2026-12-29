@@ -8,6 +8,7 @@ dependencies = [
     "feedgen>=1.0.0",
     "pydantic",
     "raindrop-io-py",
+    "requests>=2.34.2",
 ]
 
 [dependency-groups]
