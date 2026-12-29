@@ -55,12 +55,29 @@ jobs:
           VALIDATE_SPELL_CODESPELL: false
           VALIDATE_YAML_PRETTIER: false
 
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        run: pipx install uv
+
+      - name: Run tests
+        run: uv run --frozen pytest
+
   # The required check (ruleset required-checks) that Dependabot auto-merge
   # waits for; see dev-docs docs/github.md.
   checks-passed:
     name: Checks passed
     if: always()
-    needs: [build]
+    needs: [build, test]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

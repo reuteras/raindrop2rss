@@ -1,0 +1,220 @@
+"""Tests for raindrop2rss. No test uses the network."""
+
+import argparse
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from xml.etree import ElementTree as ET
+
+import pytest
+from requests.exceptions import ConnectionError as RequestsConnectionError
+
+import raindrop2rss
+
+ATOM = "{http://www.w3.org/2005/Atom}"
+CREATED = datetime(2024, 1, 1, tzinfo=UTC)
+COVER = "https://img.example/a.png"
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    monkeypatch.setattr(raindrop2rss, "get_image_mime_type", lambda _url: "image/png")
+
+
+@pytest.fixture(name="args")
+def _args(tmp_path):
+    (tmp_path / "feeds").mkdir()
+    return argparse.Namespace(
+        web_root=str(tmp_path),
+        web_path="/feeds/",
+        filename="it.xml",
+        db_path=str(tmp_path / "articles.db"),
+        name="Name",
+        email="me@example.com",
+        title="Title",
+        url="https://example.com",
+        feed_description="Description",
+        language="en",
+        client_secret="secret",
+        raindrop_handled_collection="Done",
+        cloudflare=None,
+        stdout=False,
+        all=False,
+    )
+
+
+@pytest.fixture(name="con")
+def _con(args):
+    con = raindrop2rss.init_db(args)
+    yield con
+    con.close()
+
+
+@pytest.fixture(name="raindrop")
+def _raindrop(monkeypatch):
+    """Fake Raindrop API: set items, read updates, set fail_on to an item id."""
+    fake = SimpleNamespace(items=[], updates=[], fail_on=None)
+
+    def update(**kwargs):
+        if kwargs["id"] == fake.fail_on:
+            raise RequestsConnectionError("down")
+        fake.updates.append(kwargs)
+        fake.items = [item for item in fake.items if item.id != kwargs["id"]]
+
+    monkeypatch.setattr(
+        raindrop2rss.Collection, "get_or_create", lambda **_: SimpleNamespace(id=7)
+    )
+    monkeypatch.setattr(raindrop2rss.Raindrop, "search", lambda **_: list(fake.items))
+    monkeypatch.setattr(raindrop2rss.Raindrop, "update", update)
+    return fake
+
+
+def make_item(number, tags=None):
+    """Create a Raindrop item."""
+    return SimpleNamespace(
+        id=number,
+        link=f"https://example.com/{number}",
+        title=f"Title {number}",
+        created=CREATED,
+        cover=None,
+        tags=tags,
+        other={},
+    )
+
+
+def add(con, **kwargs):
+    """Add an article with default values to the database."""
+    values = {
+        "date": CREATED,
+        "link": "https://example.com/1",
+        "title": "Title",
+        "note": "Note",
+        "cover": None,
+    }
+    return raindrop2rss.add_article_to_db(con, raindrop2rss.Article(**values | kwargs))
+
+
+def entries(feed):
+    """Parse a feed and return its entries."""
+    return ET.fromstring(feed.encode()).findall(f"{ATOM}entry")
+
+
+def test_failure_halfway_still_publishes_saved_articles(args, raindrop):
+    """Articles saved before an API failure are written in the same run."""
+    raindrop2rss.run_raindrop2rss(args)
+    raindrop.items = [make_item(1), make_item(2)]
+    raindrop.fail_on = 2
+    raindrop2rss.run_raindrop2rss(args)
+    with open(args.web_root + "/feeds/it.xml", encoding="utf-8") as feed:
+        assert "https://example.com/1" in feed.read()
+
+
+def test_stale_feed_is_repaired_without_new_articles(args, con, raindrop):
+    """An article missing from the file is published even if nothing is new."""
+    raindrop2rss.run_raindrop2rss(args)
+    add(con)
+    assert not raindrop.items
+    raindrop2rss.run_raindrop2rss(args)
+    with open(args.web_root + "/feeds/it.xml", encoding="utf-8") as feed:
+        assert "https://example.com/1" in feed.read()
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        (None, "https://example.com/1"),
+        ("", "https://example.com/1"),
+        (" \x0b", "https://example.com/1"),
+        ("bad\x0bchar \U0001f600", "badchar \U0001f600"),
+    ],
+)
+def test_bad_titles(args, con, title, expected):
+    """Titles that Atom doesn't allow don't stop the feed."""
+    add(con, title=title, note="no\x00te")
+    (entry,) = entries(raindrop2rss.generate_rss_feed(con, args))
+    assert entry.findtext(f"{ATOM}title") == expected
+    assert entry.findtext(f"{ATOM}summary") == "note"
+
+
+def test_article_without_link_is_left_out(args, con):
+    """An empty link doesn't stop the feed."""
+    add(con, link="")
+    assert not entries(raindrop2rss.generate_rss_feed(con, args))
+
+
+def test_updated_only_changes_with_the_article(args, con):
+    """The feed is identical between runs until an article is edited."""
+    add(con)
+    add(con, link="https://example.com/2")
+    first = raindrop2rss.generate_rss_feed(con, args)
+    assert raindrop2rss.generate_rss_feed(con, args) == first
+    assert {e.findtext(f"{ATOM}updated") for e in entries(first)} == {
+        CREATED.isoformat()
+    }
+
+    add(con, note="Edited")
+    root = ET.fromstring(raindrop2rss.generate_rss_feed(con, args).encode())
+    updated = {
+        e.findtext(f"{ATOM}id"): e.findtext(f"{ATOM}updated")
+        for e in root.findall(f"{ATOM}entry")
+    }
+    assert updated["https://example.com/2"] == CREATED.isoformat()
+    assert updated["https://example.com/1"] > CREATED.isoformat()
+    assert root.findtext(f"{ATOM}updated") == updated["https://example.com/1"]
+
+
+def test_empty_feed_is_stable(args, con):
+    """A feed without articles doesn't change between runs either."""
+    assert raindrop2rss.generate_rss_feed(con, args) == raindrop2rss.generate_rss_feed(
+        con, args
+    )
+
+
+def test_old_database_is_migrated(args, con):
+    """Rows from before the updated column use the article's date."""
+    add(con)
+    con.execute("ALTER TABLE articles DROP COLUMN updated")
+    con.close()
+    con = raindrop2rss.init_db(args)
+    (entry,) = entries(raindrop2rss.generate_rss_feed(con, args))
+    con.close()
+    assert entry.findtext(f"{ATOM}updated") == CREATED.isoformat()
+
+
+def test_summary_is_escaped_html(args, con):
+    """The summary is marked as HTML, with note and cover URL escaped."""
+    add(con, note="1 < 2 <b>&", cover=COVER + '?a="b&c')
+    (entry,) = entries(raindrop2rss.generate_rss_feed(con, args))
+    summary = entry.find(f"{ATOM}summary")
+    assert summary.get("type") == "html"
+    assert f'src="{COVER}?a=&quot;b&amp;c"' in summary.text
+    assert summary.text.endswith("<br/>1 &lt; 2 &lt;b&gt;&amp;")
+
+
+@pytest.mark.parametrize(
+    ("tags", "expected"),
+    [(None, ["rss"]), (["a", "b"], ["a", "b", "rss"]), (["rss", "a"], ["rss", "a"])],
+)
+def test_existing_tags_are_kept(args, con, raindrop, tags, expected):
+    """The rss tag is added to the item's own tags."""
+    raindrop.items = [make_item(1, tags=tags)]
+    raindrop2rss.check_for_new_articles(con, args)
+    assert raindrop.updates[0]["tags"] == expected
+
+
+def test_edits(con):
+    """Every kind of edit is stored, and a missing cover keeps the old one."""
+
+    def stored():
+        return con.execute(
+            "SELECT article_title, note, cover, cover_type FROM articles"
+        ).fetchone()
+
+    assert add(con, cover=COVER)
+    assert not add(con, cover=COVER)
+    assert add(con, title="New", cover=COVER)
+    assert stored() == ("New", "Note", COVER, "image/png")
+    assert add(con, title="New", note="New note", cover=None)
+    assert stored() == ("New", "New note", COVER, "image/png")
+    assert not add(con, title="New", note="New note", cover=None)
+    assert add(con, title="New", note="New note", cover=COVER + "2")
+    assert stored() == ("New", "New note", COVER + "2", "image/png")
