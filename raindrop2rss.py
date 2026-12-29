@@ -10,6 +10,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -293,10 +294,14 @@ def create_rss_feed(con, arguments):
 
     # Add entries to the RSS feed (newest first)
     # Articles without a link can't be part of an Atom feed.
-    rows = con.execute("""
+    rows = con.execute(
+        """
         SELECT date, article_link, article_title, note, cover, cover_type, COALESCE(updated, date)
-        FROM articles WHERE article_link != '' ORDER BY date ASC
-    """).fetchall()
+        FROM articles WHERE article_link != '' ORDER BY date DESC, id DESC LIMIT ?
+        """,
+        (arguments.max_entries or -1,),  # -1 is no limit
+    ).fetchall()
+    rows.reverse()  # feedgen puts the last added entry first
     # feedgen defaults to the current time, which would change the feed on every run
     fg.updated(
         max(
@@ -375,6 +380,13 @@ def set_variables(config, input_args):
             option: config.get("cloudflare", option)
             for option in ("account_id", "namespace_id", "api_token")
         }
+    try:
+        input_args.max_entries = config.getint("feed", "max_entries", fallback=0)
+    except ValueError:
+        input_args.max_entries = -1
+    if input_args.max_entries < 0:
+        print("max_entries in the config must be a whole number, 0 or higher.")
+        sys.exit(1)
     return input_args
 
 
@@ -503,6 +515,29 @@ def run_raindrop2rss(args) -> bool:
     return fetched and uploaded
 
 
+def preview_feed(args) -> bool:
+    """Print the feed a normal run would create, without changing anything.
+
+    Works on a temporary copy of the database, and leaves the bookmarks, the
+    feed file and Cloudflare alone. Returns False if fetching failed.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        db_path = Path(directory) / "articles.db"
+        if Path(args.db_path).is_file():
+            shutil.copyfile(args.db_path, db_path)
+        # Without a "done" collection no bookmarks are moved or tagged
+        preview_args = argparse.Namespace(
+            **vars(args) | {"db_path": str(db_path), "raindrop_handled_collection": ""}
+        )
+        db = init_db(arguments=preview_args)
+        try:
+            fetched = check_for_new_articles(con=db, arguments=preview_args)
+            print(generate_rss_feed(con=db, arguments=preview_args))
+        finally:
+            db.close()
+    return fetched
+
+
 def main() -> NoReturn:
     """Main function."""
     parser = argparse.ArgumentParser(
@@ -527,7 +562,15 @@ def main() -> NoReturn:
         action="store_true",
         help="Download all raindrops (not just unsorted)",
     )
+    parser.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="Print the feed to stdout without changing anything",
+    )
     input_args: argparse.Namespace = parser.parse_args()
+    if input_args.install and input_args.dry_run:
+        parser.error("--install can't be used with --dry-run")
 
     # Read configuration and set variables
     configuration: configparser.RawConfigParser = read_configuration(
@@ -541,6 +584,9 @@ def main() -> NoReturn:
 
     if args.install:
         install(arguments=args)
+
+    if args.dry_run:
+        sys.exit(0 if preview_feed(args=args) else 1)
 
     sys.exit(0 if run_raindrop2rss(args=args) else 1)
 
