@@ -1,12 +1,15 @@
 """Tests for raindrop2rss. No test uses the network."""
 
 import argparse
+import sqlite3
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
 import pytest
+from requests import Response
 from requests.exceptions import ConnectionError as RequestsConnectionError
+from requests.exceptions import HTTPError, ReadTimeout
 
 import raindrop2rss
 
@@ -218,3 +221,83 @@ def test_edits(con):
     assert not add(con, title="New", note="New note", cover=None)
     assert add(con, title="New", note="New note", cover=COVER + "2")
     assert stored() == ("New", "New note", COVER + "2", "image/png")
+
+
+def test_success_is_reported(args, raindrop):
+    """A run without errors returns True."""
+    raindrop.items = [make_item(1)]
+    assert raindrop2rss.run_raindrop2rss(args)
+
+
+@pytest.mark.parametrize("method", ["get_or_create", "search"])
+@pytest.mark.parametrize("error", ["connection", "timeout", "unauthorized"])
+@pytest.mark.usefixtures("raindrop")
+def test_api_errors_are_reported(args, monkeypatch, method, error):
+    """API errors make the run fail, but the saved articles are published."""
+    response = Response()
+    response.status_code = 401
+    exception = {
+        "connection": RequestsConnectionError("down"),
+        "timeout": ReadTimeout("slow"),
+        "unauthorized": HTTPError(response=response),
+    }[error]
+
+    def fail(**_):
+        raise exception
+
+    owner = (
+        raindrop2rss.Collection if method == "get_or_create" else raindrop2rss.Raindrop
+    )
+    monkeypatch.setattr(owner, method, fail)
+    assert not raindrop2rss.run_raindrop2rss(args)
+    assert (raindrop2rss.Path(args.web_root) / "feeds/it.xml").is_file()
+
+
+def test_write_feed_keeps_mode_and_symlink(tmp_path):
+    """The feed is replaced without changing its mode or a symlink to it."""
+    target = tmp_path / "real.xml"
+    target.write_bytes(b"old")
+    target.chmod(0o640)
+    link = tmp_path / "it.xml"
+    link.symlink_to(target)
+    raindrop2rss.write_feed(link, b"new")
+    assert link.is_symlink()
+    assert target.read_bytes() == b"new"
+    assert target.stat().st_mode & 0o777 == 0o640  # noqa: PLR2004
+    assert {path.name for path in tmp_path.iterdir()} == {"real.xml", "it.xml"}
+
+
+def test_failed_write_keeps_old_feed(tmp_path, monkeypatch):
+    """The old feed is untouched if writing the new one fails."""
+    feed = tmp_path / "it.xml"
+    feed.write_bytes(b"old")
+
+    def fail(*_):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(raindrop2rss.os, "replace", fail)
+    with pytest.raises(OSError, match="disk full"):
+        raindrop2rss.write_feed(feed, b"new")
+    assert feed.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [feed]
+
+
+def test_database_errors_are_reported(args, capsys):
+    """A file that isn't a database stops the run with the reason."""
+    raindrop2rss.Path(args.db_path).write_bytes(b"not a database" * 100)
+    with pytest.raises(SystemExit) as error:
+        raindrop2rss.init_db(args)
+    assert error.value.code == 1
+    assert "not a database" in capsys.readouterr().out
+
+
+def test_first_database_version_is_migrated(args):
+    """Databases from before covers get all the later columns."""
+    con = sqlite3.connect(args.db_path)
+    con.execute(
+        "CREATE TABLE articles(id INTEGER PRIMARY KEY, date VARCHAR, article_link VARCHAR UNIQUE, article_title VARCHAR, note VARCHAR)"
+    )
+    con.close()
+    con = raindrop2rss.init_db(args)
+    assert add(con, cover=COVER)
+    con.close()

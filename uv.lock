@@ -689,6 +689,7 @@ dependencies = [
     { name = "feedgen" },
     { name = "pydantic" },
     { name = "raindrop-io-py" },
+    { name = "requests" },
 ]
 
 [package.dev-dependencies]
@@ -703,6 +704,7 @@ requires-dist = [
     { name = "feedgen", specifier = ">=1.0.0" },
     { name = "pydantic" },
     { name = "raindrop-io-py", git = "https://github.com/reuteras/raindrop-io-py.git" },
+    { name = "requests", specifier = ">=2.34.2" },
 ]
 
 [package.metadata.requires-dev]

@@ -106,6 +106,9 @@ The script will:
 3. Generate an RSS feed at `web_root/web_path/filename`
 4. Optionally move processed bookmarks to the collection specified in `raindrop_handled_collection`
 
+If Raindrop.io can't be reached, the script still publishes the articles it has
+saved but exits with an error, so that cron jobs and monitoring can notice it.
+
 ### Command-line Options
 
 - `-o, --stdout` - Output the RSS feed to stdout (useful for testing)
