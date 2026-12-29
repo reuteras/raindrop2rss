@@ -123,6 +123,7 @@ saved but exits with an error, so that cron jobs and monitoring can notice it.
 - `-a, --all` - Download all raindrops from all collections (not just unsorted)
 - `-v, --verbose` - Verbose output
 - `-h, --help` - Show help message
+- `-c, --config FILE` - Configuration file (default: `raindrop2rss.cfg` in the current directory). A relative `db_path` is relative to this file
 
 ### Examples
 
@@ -150,7 +151,7 @@ Run as a cron job to automatically update the feed:
 
 ```bash
 # Add to crontab to run every hour
-0 * * * * cd /path/to/raindrop2rss && uv run python raindrop2rss.py
+0 * * * * uv run --project /path/to/raindrop2rss python /path/to/raindrop2rss/raindrop2rss.py --config /path/to/raindrop2rss.cfg
 ```
 
 ## Tips

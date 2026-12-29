@@ -29,12 +29,15 @@ import feedgen_atom_patch
 feedgen_atom_patch.apply()
 
 
+RESOURCES = Path(__file__).resolve().parent / "resources"
+
+
 def read_configuration(config_file: str) -> configparser.RawConfigParser:
     """Read configuration file."""
     config: configparser.RawConfigParser = configparser.RawConfigParser()
     config.read(filenames=config_file)
     if not config.sections():
-        print("Can't find configuration file.")
+        print(f"Can't find configuration file {config_file}.")
         sys.exit(1)
     return config
 
@@ -339,15 +342,9 @@ def install(arguments) -> NoReturn:
         Path(arguments.web_root + arguments.web_path).mkdir(parents=True, exist_ok=True)
 
     # Copy css, svg, JavaScript, and favicon
-    files = [
-        ("resources/rss.js", "rss.js"),
-        ("resources/styles.css", "styles.css"),
-        ("resources/rss.svg", "rss.svg"),
-        ("resources/favicon.svg", "favicon.svg"),
-    ]
-
-    for src, dst_name in files:
-        if not Path(src).is_file():
+    for dst_name in ("rss.js", "styles.css", "rss.svg", "favicon.svg"):
+        src = RESOURCES / dst_name
+        if not src.is_file():
             print(f"No file {src}")
             sys.exit(1)
         dst = arguments.web_root + arguments.web_path + dst_name
@@ -372,7 +369,10 @@ def set_variables(config, input_args):
     input_args.raindrop_handled_collection = config.get(
         "raindrop", "raindrop_handled_collection"
     )
-    input_args.db_path = config.get("feed", "db_path")
+    # A relative db_path is relative to the configuration file
+    input_args.db_path = str(
+        Path(input_args.config).parent / config.get("feed", "db_path")
+    )
     input_args.language = config.get("feed", "language")
     input_args.cloudflare = None
     if config.has_section("cloudflare"):
@@ -551,6 +551,12 @@ def main() -> NoReturn:
         "-o", "--stdout", action="store_true", help="Dump rss to stdout"
     )
     parser.add_argument(
+        "-c",
+        "--config",
+        default="raindrop2rss.cfg",
+        help="Configuration file (default: %(default)s in the current directory)",
+    )
+    parser.add_argument(
         "-i",
         "--install",
         action="store_true",
@@ -574,7 +580,7 @@ def main() -> NoReturn:
 
     # Read configuration and set variables
     configuration: configparser.RawConfigParser = read_configuration(
-        config_file="raindrop2rss.cfg"
+        config_file=input_args.config
     )
 
     # Set configuration variables

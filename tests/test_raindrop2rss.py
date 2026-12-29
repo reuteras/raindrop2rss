@@ -353,6 +353,56 @@ def test_failed_write_keeps_old_feed(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == [feed]
 
 
+@pytest.mark.parametrize("explicit", [True, False])
+def test_config_option(tmp_path, monkeypatch, explicit):
+    """The database is next to the configuration, whatever the directory is."""
+    home = tmp_path / "home"
+    elsewhere = tmp_path / "elsewhere"
+    home.mkdir()
+    elsewhere.mkdir()
+    default = raindrop2rss.RESOURCES.parent / "default-raindrop2rss.cfg"
+    (home / "raindrop2rss.cfg").write_text(default.read_text(encoding="utf-8"))
+    monkeypatch.chdir(elsewhere if explicit else home)
+    option = ["--config", str(home / "raindrop2rss.cfg")] if explicit else []
+    monkeypatch.setattr("sys.argv", ["raindrop2rss.py", *option])
+    seen = []
+    monkeypatch.setattr(
+        raindrop2rss, "run_raindrop2rss", lambda args: seen.append(args) or True
+    )
+    with pytest.raises(SystemExit) as result:
+        raindrop2rss.main()
+    assert result.value.code == 0
+    database = raindrop2rss.Path(seen[0].db_path).resolve()
+    assert database == (home / "articles.db").resolve()
+
+
+def test_absolute_db_path_is_kept(tmp_path):
+    """An absolute db_path doesn't depend on the configuration file."""
+    config = raindrop2rss.read_configuration(
+        str(raindrop2rss.RESOURCES.parent / "default-raindrop2rss.cfg")
+    )
+    config.set("feed", "db_path", str(tmp_path / "other.db"))
+    args = raindrop2rss.set_variables(config, argparse.Namespace(config="/x/a.cfg"))
+    assert args.db_path == str(tmp_path / "other.db")
+
+
+def test_missing_config_is_named(capsys):
+    """The message says which file is missing."""
+    with pytest.raises(SystemExit):
+        raindrop2rss.read_configuration("/missing/my.cfg")
+    assert "/missing/my.cfg" in capsys.readouterr().out
+
+
+def test_install_works_from_any_directory(args, tmp_path, monkeypatch):
+    """The resources are found next to the script."""
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as result:
+        raindrop2rss.install(args)
+    assert result.value.code == 0
+    installed = {path.name for path in (tmp_path / "feeds").iterdir()}
+    assert installed == {"rss.js", "styles.css", "rss.svg", "favicon.svg"}
+
+
 def test_database_errors_are_reported(args, capsys):
     """A file that isn't a database stops the run with the reason."""
     raindrop2rss.Path(args.db_path).write_bytes(b"not a database" * 100)
