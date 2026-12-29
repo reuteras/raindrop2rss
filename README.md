@@ -47,12 +47,16 @@ filename=it.xml
 author_name=Your Name
 author_email=your@email.com
 contact_url=https://yourwebsite.com
+feed_url=https://yourwebsite.com/feeds/it.xml
 contact_title=Your Feed Title
 feed_description=Your feed description
 db_path=articles.db
 language=en
 max_entries=100
 ```
+
+`feed_url` is the public address of the feed. It is optional, and lets feed
+readers find the feed again from a saved copy.
 
 ### Getting a Raindrop.io API Token
 

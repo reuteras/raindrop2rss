@@ -36,6 +36,7 @@ def _args(tmp_path):
         email="me@example.com",
         title="Title",
         url="https://example.com",
+        feed_url="",
         feed_description="Description",
         language="en",
         client_secret="secret",
@@ -261,6 +262,21 @@ def test_summary_is_escaped_html(args, con):
     assert summary.get("type") == "html"
     assert f'src="{COVER}?a=&quot;b&amp;c"' in summary.text
     assert summary.text.endswith("<br/>1 &lt; 2 &lt;b&gt;&amp;")
+
+
+def test_self_link(args, con):
+    """The feed links to itself if feed_url is set."""
+
+    def self_links():
+        root = ET.fromstring(raindrop2rss.generate_rss_feed(con, args).encode())
+        links = root.findall(f"{ATOM}link")
+        return [link.attrib for link in links if link.get("rel") == "self"]
+
+    assert not self_links()
+    args.feed_url = "https://example.com/feeds/it.xml"
+    assert self_links() == [
+        {"href": args.feed_url, "rel": "self", "type": "application/atom+xml"}
+    ]
 
 
 @pytest.mark.parametrize(
