@@ -125,7 +125,7 @@ saved but exits with an error, so that cron jobs and monitoring can notice it.
 - `-n, --dry-run` - Print the feed without saving, moving, writing or uploading anything
 - `-i, --install` - Install CSS, JavaScript, and SVG resources
 - `-a, --all` - Download all raindrops from all collections (not just unsorted)
-- `-v, --verbose` - Verbose output
+- `-v, --verbose` - Print progress to stderr
 - `-h, --help` - Show help message
 - `-c, --config FILE` - Configuration file (default: `raindrop2rss.cfg` in the current directory). A relative `db_path` is relative to this file
 
