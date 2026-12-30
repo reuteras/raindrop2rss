@@ -2,12 +2,14 @@
 
 import argparse
 import configparser
+import io
 import sqlite3
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
 import pytest
+from feedgen.entry import FeedEntry
 from requests import Response
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import HTTPError, ReadTimeout
@@ -17,6 +19,8 @@ import raindrop2rss
 ATOM = "{http://www.w3.org/2005/Atom}"
 CREATED = datetime(2024, 1, 1, tzinfo=UTC)
 COVER = "https://img.example/a.png"
+# The other tests replace it, see _no_network.
+GET_IMAGE_MIME_TYPE = raindrop2rss.get_image_mime_type
 
 
 @pytest.fixture(autouse=True)
@@ -455,3 +459,238 @@ def test_verbose_messages(args, raindrop, caplog):
     raindrop2rss.run_raindrop2rss(args)
     assert caplog.messages == ["Fetched 0 bookmarks", f"No changes to {feed_file}"]
     assert {record.levelname for record in caplog.records} == {"INFO"}
+
+
+def make_response(status=200, content_type=None):
+    """Create an HTTP response."""
+    response = Response()
+    response.raw = io.BytesIO()
+    response.status_code = status
+    if content_type:
+        response.headers["Content-Type"] = content_type
+    return response
+
+
+@pytest.mark.parametrize(
+    ("head", "get", "expected"),
+    [
+        (make_response(200, "image/webp; q=1"), None, "image/webp"),
+        (make_response(200, "text/html"), make_response(200, "image/png"), "image/png"),
+        (make_response(200), make_response(200, "image/png"), "image/png"),
+        (make_response(404, "image/gif"), make_response(200, "image/png"), "image/png"),
+        (ReadTimeout("slow"), make_response(200, "image/png"), "image/png"),
+        (make_response(405), make_response(404, "image/gif"), None),
+        (ReadTimeout("slow"), RequestsConnectionError("down"), None),
+    ],
+)
+def test_image_type_from_the_server(monkeypatch, head, get, expected):
+    """HEAD is tried first, and GET only if it gives no image type."""
+
+    def answer(response):
+        def request(url, **kwargs):
+            assert url == COVER
+            assert kwargs["timeout"]
+            assert response is not None, "unexpected request"
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        return request
+
+    monkeypatch.setattr(raindrop2rss.requests, "head", answer(head))
+    monkeypatch.setattr(raindrop2rss.requests, "get", answer(get))
+    assert GET_IMAGE_MIME_TYPE(COVER) == expected
+
+
+@pytest.fixture(name="cloudflare")
+def _cloudflare(args, monkeypatch):
+    """Fake Cloudflare: set answers, read uploads."""
+    fake = SimpleNamespace(answers=[], uploads=[])
+    args.cloudflare = {"account_id": "acc", "namespace_id": "ns", "api_token": "t1"}
+    args.filename = "my feed/it.xml"
+    feed = raindrop2rss.Path(args.web_root) / "feeds/my feed/it.xml"
+    feed.parent.mkdir()
+    feed.write_bytes(b"one")
+    fake.feed = feed
+
+    def put(url, data, headers, timeout):
+        assert timeout
+        fake.uploads.append((url, data, headers["Authorization"]))
+        answer = fake.answers.pop(0) if fake.answers else make_response()
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(raindrop2rss.requests, "put", put)
+    return fake
+
+
+def test_only_a_changed_feed_is_uploaded(args, con, cloudflare):
+    """The same feed is sent once for each namespace."""
+    for _ in range(2):
+        assert raindrop2rss.upload_feed(con, args)
+    base = "https://api.cloudflare.com/client/v4/accounts/acc/storage/kv/namespaces"
+    name = "values/my%20feed%2Fit.xml"
+    assert cloudflare.uploads == [(f"{base}/ns/{name}", b"one", "Bearer t1")]
+
+    cloudflare.feed.write_bytes(b"two")
+    assert raindrop2rss.upload_feed(con, args)
+    assert cloudflare.uploads[1:] == [(f"{base}/ns/{name}", b"two", "Bearer t1")]
+
+    args.cloudflare["namespace_id"] = "other"
+    assert raindrop2rss.upload_feed(con, args)
+    assert cloudflare.uploads[2:] == [(f"{base}/other/{name}", b"two", "Bearer t1")]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        (make_response(403), "403"),
+        (RequestsConnectionError("https://secret.example"), "ConnectionError"),
+    ],
+)
+def test_a_failed_upload_is_tried_again(args, con, cloudflare, capsys, failure):
+    """The next run uploads the feed, also if it has not changed."""
+    answer, reason = failure
+    cloudflare.answers = [answer]
+    assert not raindrop2rss.upload_feed(con, args)
+    assert capsys.readouterr().out.startswith(f"Upload to Cloudflare failed ({reason})")
+    assert raindrop2rss.upload_feed(con, args)
+    assert [data for _, data, _ in cloudflare.uploads] == [b"one", b"one"]
+
+
+@pytest.mark.usefixtures("raindrop")
+def test_a_failed_upload_fails_the_run(args, monkeypatch):
+    """The exit code shows that the upload has to be tried again."""
+    monkeypatch.setattr(raindrop2rss, "upload_feed", lambda **_: False)
+    assert not raindrop2rss.run_raindrop2rss(args)
+
+
+@pytest.mark.usefixtures("raindrop")
+def test_missing_directory(args, capsys):
+    """The first run needs the directory that --install creates."""
+    args.web_path = "/missing/"
+    with pytest.raises(SystemExit) as error:
+        raindrop2rss.run_raindrop2rss(args)
+    assert error.value.code == 1
+    assert "--install" in capsys.readouterr().out
+
+
+def run_main(monkeypatch, tmp_path, *options, extra=""):
+    """Run main() with the default configuration. Returns the exit code."""
+    default = raindrop2rss.RESOURCES.parent / "default-raindrop2rss.cfg"
+    config = tmp_path / "test.cfg"
+    config.write_text(default.read_text(encoding="utf-8") + extra)
+    monkeypatch.setattr("sys.argv", ["raindrop2rss.py", "-c", str(config), *options])
+    with pytest.raises(SystemExit) as result:
+        raindrop2rss.main()
+    return result.value.code
+
+
+@pytest.mark.parametrize("success", [True, False])
+@pytest.mark.parametrize(
+    ("options", "function"),
+    [([], "run_raindrop2rss"), (["--dry-run"], "preview_feed")],
+)
+def test_exit_code(tmp_path, monkeypatch, options, function, success):
+    """The options select what runs, and its result is the exit code."""
+
+    def fail(**_):
+        raise AssertionError("must not be called")
+
+    for name in ("run_raindrop2rss", "preview_feed", "install"):
+        monkeypatch.setattr(raindrop2rss, name, fail)
+    monkeypatch.setattr(raindrop2rss, function, lambda **_: success)
+    assert run_main(monkeypatch, tmp_path, *options) == (0 if success else 1)
+
+
+def test_install_option(tmp_path, monkeypatch, capsys):
+    """--install only installs, and can't be a dry run."""
+    seen = []
+
+    def install(arguments):
+        seen.append(arguments.web_path)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(raindrop2rss, "install", install)
+    assert run_main(monkeypatch, tmp_path, "--install") == 0
+    assert seen == ["/feeds/"]
+    assert run_main(monkeypatch, tmp_path, "--install", "--dry-run")
+    assert "--dry-run" in capsys.readouterr().err
+    assert seen == ["/feeds/"]
+
+
+def test_cloudflare_settings(tmp_path, monkeypatch):
+    """The section is optional."""
+    seen = []
+    monkeypatch.setattr(
+        raindrop2rss, "run_raindrop2rss", lambda args: seen.append(args) or True
+    )
+    settings = {"account_id": "acc", "namespace_id": "ns", "api_token": "t1"}
+    section = "".join(f"{name}={value}\n" for name, value in settings.items())
+    run_main(monkeypatch, tmp_path)
+    run_main(monkeypatch, tmp_path, extra=f"[cloudflare]\n{section}")
+    assert [args.cloudflare for args in seen] == [None, settings]
+
+
+def make_entry():
+    """Create a feed entry with only what Atom requires."""
+    entry = FeedEntry()
+    entry.id("id")
+    entry.title("Title")
+    entry.updated(CREATED)
+    return entry
+
+
+def test_patched_entry_has_every_element():
+    """The copy of feedgen's method writes all that the original does."""
+    entry = make_entry()
+    link = {
+        "href": "https://example.com/a",
+        "rel": "enclosure",
+        "type": "image/png",
+        "hreflang": "sv",
+        "title": "A",
+        "length": "5",
+    }
+    person = {"name": "Name", "email": "me@example.com", "uri": "https://example.com"}
+    category = {"term": "t", "scheme": "https://example.com/s", "label": "T"}
+    entry.link(link)
+    entry.author(person)
+    entry.contributor(person)
+    entry.category(category)
+    entry.content("Text")
+    entry.summary("Short")
+    entry.published(CREATED)
+    entry.rights("Mine")
+
+    root = entry.atom_entry()
+    assert dict(root.find("link").attrib) == link
+    assert dict(root.find("category").attrib) == category
+    for name in ("author", "contributor"):
+        assert {child.tag: child.text for child in root.find(name)} == person
+    texts = {
+        name: root.findtext(name)
+        for name in ("id", "title", "updated", "published", "content", "summary")
+    }
+    assert texts == {
+        "id": "id",
+        "title": "Title",
+        "updated": CREATED.isoformat(),
+        "published": CREATED.isoformat(),
+        "content": "Text",
+        "summary": "Short",
+    }
+    assert root.findtext("rights") == "Mine"
+
+
+def test_patched_entry_checks_what_atom_requires():
+    """An entry needs an id, a title, a time, and a link or content."""
+    with pytest.raises(ValueError, match="Required fields"):
+        FeedEntry().atom_entry()
+    entry = make_entry()
+    entry.link(href="https://example.com/a", rel="enclosure")
+    with pytest.raises(ValueError, match="alternate link"):
+        entry.atom_entry()
+    entry.link(href="https://example.com/b")
+    assert len(entry.atom_entry().findall("link")) == len(entry.link())
