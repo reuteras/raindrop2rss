@@ -158,6 +158,17 @@ Run as a cron job to automatically update the feed:
 0 * * * * uv run --project /path/to/raindrop2rss python /path/to/raindrop2rss/raindrop2rss.py --config /path/to/raindrop2rss.cfg
 ```
 
+## Updates
+
+New versions are published as [GitHub releases](https://github.com/reuteras/raindrop2rss/releases), with notes about what has changed. To hear about them, choose **Watch → Custom → Releases** on GitHub or follow the [release feed](https://github.com/reuteras/raindrop2rss/releases.atom).
+
+To update, read the release notes and then run:
+
+```bash
+git pull
+uv sync
+```
+
 ## Tips
 
 If you need to update the SQLite3 database you can use the following command:
